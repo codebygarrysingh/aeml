@@ -1,64 +1,62 @@
 # Agent Experience Memory Layer (AEML)
 
-**How did an agent solve this before, and which steps still apply?**
+**What worked before, and which steps still apply?**
 
-AEML is a domain-independent memory layer for agents that use tools. Its goal is to let an agent learn from earlier runs, even when a different model or framework performed the work.
+AEML is a proposed open-source memory layer for agents that use tools. Its goal is to help an agent pick up a useful part of a previous run, even when another agent did the work with a different model, framework or set of tools.
 
-A **trajectory** is the path an agent took through a task, including its decisions, tool calls, observations and corrections. AEML would let an agent find the useful part of that path from its current position, without reading entire session histories.
+[Technical architecture](docs/architecture.md) · [Worked example](docs/architecture.md#one-recovery-across-two-runtimes) · [Related systems](docs/architecture.md#where-existing-systems-overlap) · [Benchmark design](docs/architecture.md#how-to-test-the-claim)
 
-**Project status** — Design stage. This repository contains the proposal only. The SDK and benchmark are planned.
+> **Design stage.** This repository contains the proposal. The first planned deliverable is a reproducible local benchmark. There is no SDK to install or performance result to report yet.
 
-## Recovering from a timeout
+## The problem
 
-An agent submits a long-running job through a tool. The request times out. A second submission could start the same job twice.
+A tool request times out after an agent submits a job. Did the service reject it, or did the response get lost? Retrying could start a second job.
 
-In an earlier run, the agent found the original request ID, used a separate tool to look up the job, and waited for the result. A validation script confirmed that the output matched the request.
+An earlier agent solved this by looking up the original request, waiting for the job and validating its output. The useful lesson is **how to resolve an uncertain outcome before repeating an action**. A new agent may already be halfway through that procedure.
 
-What should a different agent do when it encounters the same timeout?
-
-| What the agent knows now | What AEML should suggest |
+| What the new agent can establish | What AEML should recommend |
 | --- | --- |
-| It has a request ID and a compatible lookup tool | Look up the original request before considering a retry. |
-| The job is already running | Monitor that job. Skip submission and lookup. |
-| The output is available | Validate it against the current request. |
-| The tool cannot identify the original request | Withhold the recovery path and explain which evidence is missing. |
+| It has the request ID and an authorized status lookup | Check whether the service accepted that request. |
+| A fresh observation shows the job is running | Monitor the existing job. Skip submission and the initial lookup. |
+| The output is ready and belongs to this request | Validate it against the current task. |
+| The output has passed the required checks | Stop. The goal is satisfied. |
+| The only available tool searches by a non-unique job name | Withhold the procedure. The result could belong to another request. |
 
-The lesson is to check whether a timed-out request took effect before repeating it. A new agent can apply that lesson with its own request ID and tools.
+A transcript preserves the investigation, including its dead ends. A reusable skill can describe the recovery. The open question is whether an agent can reliably find **where to enter that recovery** using the evidence it has right now.
 
-## How the memory would work
+## How AEML would work
 
-AEML would sit alongside an agent runtime. The runtime reports observable events and asks for guidance at a decision point. The agent controls execution and permissions.
+A **trajectory** records how an agent pursued a goal through decisions, actions, observations and corrections. AEML would keep two linked views of those trajectories.
 
 ```mermaid
-flowchart LR
-    A[Agent runtime] -->|Actions and observations| B[Execution graph]
-    B -->|Compare verified runs| C[Procedural graph]
-    C -->|Candidate paths| D[Applicability check]
-    A -->|Current state and tools| D
-    D -->|Guidance or abstention| A
+flowchart TD
+    R[Agent runtime] -->|Events and outcomes| E[Execution graph]
+    E -->|Compare runs and test fragments| P[Procedural graph]
+    P -->|Candidate paths| C[Check applicability]
+    R -->|Goal, observations and tools| C
+    C -->|Next step, stop or abstain| R
 ```
 
-**The execution graph records what happened.** Each run connects goals, decisions, tool calls, observed results, artifacts and checks. It preserves failed branches, parallel work, retries and handoffs between agents. An explicit plan can explain a decision. Private model reasoning is unnecessary.
+- **Execution graph.** Preserve what happened in each run, including which results fed later actions, what failed and which checks established success.
+- **Procedural graph.** Connect reusable steps and alternative paths to the runs that support or contradict them. A useful recovery can come from a run that ultimately failed.
+- **At a decision point.** Match the current state to a path, check the available tools and permissions, and return a short recommendation with evidence and a stopping condition. The agent decides whether to act.
 
-**The procedural graph captures what might transfer.** Comparing runs can reveal shared dependencies, alternate routes and useful fragments inside failed attempts. Each candidate path retains links to its source runs, the conditions it requires and evidence that contradicts it. Repeated steps alone do not prove that those steps were necessary.
+The core would work with capabilities exposed through APIs, scripts, skills, subagents or the Model Context Protocol (MCP). Integrations describe what a capability accepts and what it can change. The core needs no industry-specific vocabulary.
 
-**The current state determines where to resume.** AEML would match a path to the agent's available capabilities, including local scripts, skills, APIs and tools exposed through the Model Context Protocol (MCP). A match requires compatible inputs, effects and permissions. A tool name alone is insufficient.
+## Why build another memory layer?
 
-The result should be a short next step or partial workflow, with supporting evidence and a stopping condition. When evidence is missing, AEML should explain why it withheld a recommendation. New failures or changes to a tool's behavior should trigger a review of the paths that depend on it.
+[Zep Agent Skills](https://help.getzep.com/v4/agent-skills) already learns versioned procedures from verified runs. [Memorable](https://www.memorable.sh/) already connects workflows and checks when steps apply. Research on [Procedural Graphs](https://arxiv.org/abs/2609.09153) already explores step-level guidance.
 
-## First research milestone
+AEML's proposed contribution is an open way to **test and inspect transfer across runtimes**. Can a fresh agent reuse a fragment with different tools, show why the evidence supports it, and recognize when the same advice would cause harm?
 
-Can a fresh agent reuse part of another agent's trajectory when the tools, environment or starting point change?
+The [first experiment](docs/architecture.md#how-to-test-the-claim) will compare that approach with a handwritten procedure, retrieved traces, learned guidance and an agent with no experience memory. It will count failures and the cost of learning alongside any savings. For a stable task with a reliable script, the script may win.
 
-1. **Capture** the same synthetic task through two agent runtimes. Preserve call and result links using [Letta Trajectory](https://github.com/letta-ai/trajectory) and [ATIF](https://github.com/harbor-framework/atif) as interchange formats.
-2. **Discover** a recovery path across independent runs. Test whether removing a step changes the verified outcome in a controlled environment.
-3. **Transfer** the path to a fresh agent. Give it paired tasks with identical instructions and different observable states, including cases where following the old path would cause harm.
-4. **Measure** verified completion, repeated actions, harmful advice, token use and total execution time, including the cost of building memory. Compare against no memory, a handwritten procedure and retrieval of previous runs.
+## Project direction
 
-The first deliverable will be a reproducible local benchmark. The core should work across industries and agent frameworks without a built-in business vocabulary. The planned license for the core, SDK and original benchmark is Apache-2.0.
+1. Publish a local benchmark with paired tasks that share instructions but require different next actions.
+2. Build a reference implementation with a Python SDK, local storage and inspectable recommendations.
+3. Test portability with a second runtime and a read-only MCP interface.
 
-## Related work
+The planned license for the core, SDK and original benchmark is Apache-2.0.
 
-- [Experience Graphs](https://arxiv.org/abs/2606.29823) and [Procedural Graphs](https://arxiv.org/abs/2609.09153) explore how to represent execution history and guide decisions.
-- [Trajectory-Informed Memory Generation](https://arxiv.org/abs/2603.10600) and [Hindsight](https://arxiv.org/abs/2512.12818) explore how to turn experience into retrievable knowledge while preserving evidence.
-- [FrontierMemory](https://github.com/letta-ai/frontiermemory) evaluates whether memory from earlier trajectories helps a fresh agent complete later tasks.
+**Contributing now** — A useful [issue](https://github.com/codebygarrysingh/aeml/issues) describes two situations where the same instruction should lead to different actions. Include the observable difference and a way to verify the outcome. Use synthetic examples and omit private traces, credentials and customer data.
